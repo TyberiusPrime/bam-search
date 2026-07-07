@@ -9,6 +9,7 @@ pub struct ChunkedGenome<'a> {
     trees: Option<&'a HashMap<String, (OurTree, Vec<String>)>>,
     bam: bam::IndexedReader,
     chromosomes: Vec<String>,
+    chunk_size: u32,
 }
 
 pub fn tids_with_reads(bam: &mut bam::IndexedReader) -> Result<Vec<u32>> {
@@ -31,6 +32,7 @@ impl<'a> ChunkedGenome<'a> {
     ///create a new chunked genome for iteration
     ///if you pass in a tree, it is guaranteed that the splits happen
     ///between entries of the tree, not inside.
+    #[expect(dead_code, reason = "tree-aware constructor kept for reference; searcher uses new_without_tree")]
     pub fn new(
         trees: &'a HashMap<String, (OurTree, Vec<String>)>,
         mut bam: bam::IndexedReader,
@@ -50,21 +52,32 @@ impl<'a> ChunkedGenome<'a> {
             chromosomes: chrs_in_tree_and_bam,
             trees: Some(trees),
             bam,
+            chunk_size: 10_000_000,
         })
     }
 
-    /* pub fn new_without_tree(bam: bam::IndexedReader) -> ChunkedGenome {
-        ChunkedGenome {
+    /// Chunk the genome without gene trees: fixed `chunk_size` windows over
+    /// every reference that has mapped reads (per the index statistics).
+    pub fn new_without_tree(
+        mut bam: bam::IndexedReader,
+        chunk_size: u32,
+    ) -> Result<ChunkedGenome<'a>> {
+        let keep_tids = tids_with_reads(&mut bam)?;
+        let chromosomes = bam
+            .header()
+            .target_names()
+            .iter()
+            .enumerate()
+            .filter(|(tid, _name)| keep_tids.iter().any(|k| *k as usize == *tid))
+            .map(|(_tid, name)| String::from_utf8_lossy(name).into_owned())
+            .collect();
+        Ok(ChunkedGenome {
             trees: None,
-            chromosomes: bam
-                .header()
-                .target_names()
-                .iter()
-                .map(|x| str::from_utf8(x).unwrap().to_string())
-                .collect(),
+            chromosomes,
             bam,
-        }
-    } */
+            chunk_size,
+        })
+    }
 
     pub fn iter(&self) -> ChunkedGenomeIterator<'_> {
         ChunkedGenomeIterator {
@@ -95,6 +108,7 @@ pub struct Chunk {
 }
 
 impl Chunk {
+    #[expect(dead_code, reason = "reference helper from original chunked_genome")]
     pub fn new(chr: String, tid: u32, start: u32, stop: u32) -> Chunk {
         assert!(start < i32::MAX as u32);
         assert!(stop < i32::MAX as u32);
@@ -109,6 +123,7 @@ impl Chunk {
         format!("{}:{}:{}", self.chr, self.start, self.stop)
     }
 
+    #[expect(dead_code, reason = "reference helper from original chunked_genome")]
     pub fn interval_outside(&self, start: u32, stop:u32) -> bool {
         self.start > stop || self.stop < start
                 /* if (iv.1 < chunk.start)
@@ -120,7 +135,7 @@ impl Chunk {
 impl Iterator for ChunkedGenomeIterator<'_> {
     type Item = Chunk;
     fn next(&mut self) -> Option<Chunk> {
-        let chunk_size = 10_000_000;
+        let chunk_size = self.cg.chunk_size;
         if self.last_start >= self.last_chr_length {
             let next_chr = self.it.next()?;
             let tid = self.cg.bam.header().tid(next_chr.as_bytes()).unwrap();

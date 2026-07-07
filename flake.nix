@@ -36,41 +36,61 @@
 
         mypython = pkgs.python3.withPackages (
           ps: with ps; [
-            h5py
-            anndata
             pytest
+            pysam
           ]
         );
+        buildInputs = with pkgs; [
+          openssl
+          # htslib (built by the hts-sys crate) links these C libraries.
+          zlib
+          bzip2
+          xz
+        ];
+        nativeBuildInputs = with pkgs; [
+          pkg-config
+          openssl
+          perl
+          libclang
+        ];
+
+        # The hts-sys crate runs bindgen, which needs libclang plus the libc
+        # headers on clang's search path (otherwise `#include_next <inttypes.h>`
+        # and friends fail inside the sandbox). These env vars are merged into
+        # every build below and exported in the dev shell.
+        bindgenEnv = {
+          LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
+          BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.glibc.dev}/include";
+        };
       in
       rec {
         packages.bam-search =
-          (naersk-lib.buildPackage {
+          (naersk-lib.buildPackage ({
             pname = "bam-search";
-            root = ./bam_search;
-            nativeBuildInputs = with pkgs; [ pkg-config ];
-            buildInputs = with pkgs; [ hdf5 ];
+            root = ./bam-search;
+            inherit nativeBuildInputs;
+            inherit buildInputs;
             release = true;
             CARGO_PROFILE_RELEASE_debug = "0";
-          }).overrideAttrs
+          } // bindgenEnv)).overrideAttrs
             {
-              postInstall = ''
-                install -Dm644 ${./bam_search/completions/bam-search.fish} \
-                  $out/share/fish/vendor_completions.d/bam-search.fish
-              '';
+              # postInstall = ''
+              #   install -Dm644 ${./bam-search/completions/bam-search.fish} \
+              #     $out/share/fish/vendor_completions.d/bam-search.fish
+              # '';
             };
 
         packages.bam-search_other_linux =
-          (naersk-lib.buildPackage {
+          (naersk-lib.buildPackage ({
             pname = "bam-search";
-            root = ./bam_search;
-            nativeBuildInputs = with pkgs; [
-              pkg-config
-              patchelf
-            ];
-            buildInputs = with pkgs; [ hdf5 ];
+            root = ./bam-search;
+
+            nativeBuildInputs = nativeBuildInputs ++ [ pkgs.patchelf ];
+
+            inherit buildInputs;
             release = true;
             CARGO_PROFILE_RELEASE_debug = "0";
-          }).overrideAttrs
+          } // bindgenEnv)).overrideAttrs
             {
               postInstall = ''
                 patchelf $out/bin/bam-search --set-interpreter "/lib64/ld-linux-x86-64.so.2"
@@ -87,7 +107,6 @@
             contents = [
               pkgs.busybox
               pkgs.glibc
-              pkgs.hdf5
               binary
             ];
             config = {
@@ -97,56 +116,42 @@
             };
           };
 
-        packages.check = naersk-lib.buildPackage {
-          src = ./bam_search;
+        packages.check = naersk-lib.buildPackage ({
+          src = ./bam-search;
           mode = "check";
           name = "bam-search";
-          nativeBuildInputs = with pkgs; [ pkg-config ];
-          buildInputs = with pkgs; [ hdf5 ];
-        };
+          inherit nativeBuildInputs;
+          inherit buildInputs;
+        } // bindgenEnv);
 
-        packages.test = naersk-lib.buildPackage {
+        packages.test = naersk-lib.buildPackage ({
           pname = "bam-search";
-          root = ./bam_search;
+          root = ./bam-search;
           mode = "test";
-          nativeBuildInputs = with pkgs; [ pkg-config ];
-          buildInputs = with pkgs; [ hdf5 ];
-        };
-
-        # Cross-check every bam-search export against anndata itself.
-        # Runs via `nix flake check`.
-        checks.pytest = pkgs.runCommand "bam-search-pytest" {
-          buildInputs = [
-            mypython
-            packages.bam-search
-          ];
-          bam_search_BIN = "${packages.bam-search}/bin/bam-search";
-        } ''
-          export HOME="$TMPDIR"
-          ${mypython}/bin/python -m pytest ${./tests} -q -p no:cacheprovider --tb=short
-          touch "$out"
-        '';
+          inherit nativeBuildInputs;
+          inherit buildInputs;
+        } // bindgenEnv);
 
         defaultPackage = packages.bam-search;
 
         apps.bam-search = utils.lib.mkApp { drv = packages.bam-search; };
         defaultApp = apps.bam-search;
 
-        devShell = pkgs.mkShell {
+        devShell = pkgs.mkShell (bindgenEnv // {
           shellHook = ''
             #export RUSTFLAGS="-C link-arg=-fuse-ld=mold"
           '';
           nativeBuildInputs = [
             pkgs.bacon
             pkgs.cargo-nextest
-            pkgs.hdf5
             pkgs.mold
             pkgs.pkg-config
+            pkgs.openssl
             pkgs.ripgrep
             mypython
             rust
-          ];
-        };
+          ] ++ nativeBuildInputs ++ buildInputs;
+        });
       }
     );
 }
