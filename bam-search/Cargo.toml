@@ -1,0 +1,9 @@
+[package]
+name = "bam-search"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.103"
+bio = "4.0.1"
+rust-htslib = "1.0.1"
